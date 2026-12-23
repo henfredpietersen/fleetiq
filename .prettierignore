@@ -7,3 +7,4 @@ test-results
 supabase/.temp
 package-lock.json
 docs
+.claude/skills
