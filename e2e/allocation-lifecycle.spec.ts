@@ -117,15 +117,23 @@ test("start by the driver, start on behalf (badge), cancel with a reason", async
   // a shift that started an hour ago and runs for 10 hours: the start window is open (planned times default to the shift's)
   const start = new Date(Date.now() - 3_600_000);
   const day = dayOf(start);
-  await sa.from("shifts").insert({
-    company_id: w.companyId,
-    branch_id: branch.id,
-    shift_date: day,
-    scheduled_start_at: start.toISOString(),
-    scheduled_end_at: new Date(start.getTime() + 11 * 3_600_000).toISOString(),
-    client_submission_id: crypto.randomUUID(),
-    created_by: boot.id,
-  });
+  const shift = (
+    await sa
+      .from("shifts")
+      .insert({
+        company_id: w.companyId,
+        branch_id: branch.id,
+        shift_date: day,
+        scheduled_start_at: start.toISOString(),
+        scheduled_end_at: new Date(
+          start.getTime() + 11 * 3_600_000,
+        ).toISOString(),
+        client_submission_id: crypto.randomUUID(),
+        created_by: boot.id,
+      })
+      .select("id")
+      .single()
+  ).data!;
 
   // supervisor signs in (+ MFA, DEC-34) and allocates the three
   await page.goto("/staff/sign-in");
@@ -149,6 +157,8 @@ test("start by the driver, start on behalf (badge), cancel with a reason", async
         .locator(`#${id} option`, { hasText: text })
         .first()
         .getAttribute("value"))!;
+    // other specs add shifts on the same day and branch: pick ours, not the dialog's default (the earliest)
+    await dialog.getByLabel(/^Shift/).selectOption(shift.id);
     await dialog
       .getByLabel(/^Vehicle/)
       .selectOption(await value("vehicleId", p.fleet));
