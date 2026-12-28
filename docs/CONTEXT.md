@@ -1,8 +1,8 @@
 # FleetIQ — Working Context (digest)
 
 Read this first. Open the full docs only for the section you need (cite § numbers):
-PRD = docs/01-FleetIQ-PRD-v1.7.md · ARCH = docs/02-FleetIQ-Technical-Architecture-v1.7.md · DB = docs/03-FleetIQ-Database-Design-v1.5.md.
-PRD/ARCH v1.7, DB v1.5; all Approved 2026-11-17. If this digest and a full doc disagree, the full doc wins.
+PRD = docs/01-FleetIQ-PRD-v1.20.md · ARCH = docs/02-FleetIQ-Technical-Architecture-v1.19.md · DB = docs/03-FleetIQ-Database-Design-v1.15.md.
+PRD v1.20, ARCH v1.19, DB v1.15; all Approved (baseline 2026-11-17, latest decisions 2026-11-25). If this digest and a full doc disagree, the full doc wins.
 
 ## Product
 Internal (not SaaS) fleet platform, one SA company, 50–200 vehicles, multi-branch, multi-shift (incl. across midnight), TZ Africa/Johannesburg. Mobile-first driver portal (mid-range phones, weak signal), desktop management app.
@@ -18,10 +18,11 @@ Next.js App Router · React · TypeScript strict · Tailwind · shadcn/ui · Sup
 - DEC-23: permission matrix = PRD §4.2 table, seeded as config. Key points: corrections approved by fleet admin (all) or branch manager (own branch); supervisors approve standard exceptions in own branch; senior management view-only; system admin manages users/settings and sees the audit log but has no access to evidence, reports or licence data.
 - DEC-37: driver-register visibility (Approved 2026-11-17): supervisor, fleet admin, branch manager, senior management within scope; driver own record; maintenance and system admin none. Recorded on `driver_register_visible()`.
 - DEC-19: service config precedence vehicle → make/model → category → company default (effective-dated, audited).
-- DEC-20: go-live baselines need an invoice/job card/service-book photo, verified by the maintenance admin (verifier ≠ creator); none = baseline_required.
+- DEC-20: go-live baselines need an invoice/job card/service-book photo, verified by a maintenance or fleet admin (any `service.record.verify` holder), never the importer; none = baseline_required.
 - DEC-31: branch transfers approved by a fleet admin; branch history kept.
 - DEC-39 (Approved 2026-11-18): 3B allocation creation rules stand (planned times inside the shift window; vehicle, driver, shift in one branch; only available vehicles; no branch transfer / driver deactivation with live allocations).
 - DEC-40 (Approved 2026-11-18): an allocation is started (planned → pre_inspection_pending) by its own driver, or by an `allocation.manage` holder for the branch on the driver's behalf with a reason; on-behalf starts are permanently flagged ("Started by supervisor"). Start window planned start − 60 min to planned end; licence re-checked at start; no-show from planned start + 30 min; 60/30 are configurable defaults (`allocation_settings()`).
+- Also approved, detail in PRD §12: DEC-05 (blind reading entry), DEC-07 (~1600 px JPEG original), DEC-22 (licence validity and class at allocation), DEC-36 (cloud dev/test project, synthetic data only), DEC-38 (staff passwords reset by an administrator only), DEC-44 (reading acceptance before OCR, PRD §5.8.4), DEC-45 (replacement inspection after a late void, PRD §5.8.7, ARCH §7.6).
 - AD-01: background jobs = Postgres `background_jobs` table + scheduled worker (pg_cron trigger + Node worker on the server).
 - AD-05: `user_roles` (branch_id nullable = company-wide) is the only branch-scope source.
 - DEC-12/14/16/17/18 (configurable defaults in `odometer_validation_settings`): whole km; OCR–driver tolerance 0 km; unaccounted tolerance 5 km; late pre-shift +30 min, post-shift +60 min; stale after 7 days. DEC-13 (OCR confidence) and DEC-15 (max km/allocation) have no default: while unset, no auto-acceptance and the implausible check reports `not_configured`.
