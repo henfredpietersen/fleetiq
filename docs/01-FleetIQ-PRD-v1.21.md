@@ -1,10 +1,10 @@
 # FleetIQ — Product Requirements Document (PRD)
 
-**Version:** 1.20
+**Version:** 1.21
 **Status:** Approved (2026-11-17)
 **Product:** FleetIQ
 **Product type:** Internal fleet-management and operational intelligence platform
-**Companion documents:** Technical Architecture v1.19, Database Design Specification v1.15
+**Companion documents:** Technical Architecture v1.20, Database Design Specification v1.16
 
 ---
 
@@ -34,6 +34,7 @@
 | 1.18 | 2026-11-24 | Approved by the user for slice 4C: new DEC-42 (known-damage register: fixed zones, three severity levels, description and at least one in-app photo; holders of allocation.manage verify or dispute, holders of service.record.create mark repaired, never one's own report; existing damage loaded before go-live by a supervisor walk-around, labelled onboarding, still reviewed by someone else; new damage at pre-shift flags the interval since the previous post-shift inspection without assigning fault). DEC-09 detail: the supervisor completes the post-shift inspection on their own phone and in-app camera; the device check is shown neutrally. §5.7, §5.12 and the Decision Register updated. |
 | 1.19 | 2026-11-25 | Approved by the user for slice 4D (built as PR #15, merged 2026-11-25): new DEC-43 (offline capture and missing/late detection). Supervisors see a live Missing / Late list; a job every 5 minutes records each overdue inspection once, for later exceptions and alerts (none created yet). The phone keeps open allocations from 12 hours ago to 24 hours ahead. Signing out with unsent items is allowed after a warning and keeps them for that driver. Drivers are warned after 30 minutes unsent. A refused item is reported to the supervisor's list and resolved by a different supervisor before it can be removed from the phone. Only app files and a data-free offline page are cached. §5.7, §6 and the Decision Register updated. |
 | 1.20 | 2026-11-25 | Phase 5 decisions approved by the user: DEC-05 (blind entry: the driver types the reading without seeing any OCR value); new DEC-44 (until OCR is live, no reading is accepted automatically: a reading that passes every check is accepted through a quick photo check, where a reviewer sees the photo beside the typed reading and can accept several at once, and anything flagged gets a full review); new DEC-45 (an inspection voided after the allocation has moved on is replaced by a supervisor's replacement inspection with a reason, permanently flagged, whose reading always needs approval by a different person, like a correction). §5.7, §5.8.4, §5.8.7 and the Decision Register updated. |
+| 1.21 | 2026-12-29 | DEC-46 approved by the user: supervisors, branch managers and fleet administrators may request an odometer correction or adjustment within their scope; drivers may not; approval rights and DEC-24 are unchanged. DEC-48 approved by the user: a replacement inspection repeats the full checklist, and its answers describe the vehicle at the time of the replacement. DEC-47 (how corrections and odometer adjustments are recorded) and DEC-49 (how a replacement inspection is handled) approved by the user for slice 5B. §4.1, §4.2, §5.8.7 and the Decision Register updated. |
 
 **Notation.** Items marked **[DEC-xx]** depend on a decision in the Decision Register (§12). Until a decision is approved, the stated value is a **proposed default** and must be implemented as configurable, not hard-coded.
 
@@ -100,6 +101,7 @@ The following roles are proposed. Final role names and permissions must be confi
 - Create and manage allocations within assigned branches.
 - Monitor outstanding, late and missing inspections.
 - Review flagged odometer readings and approve standard exceptions within delegated permissions.
+- Request odometer corrections and adjustments; never approve them [DEC-46 — Approved].
 - Complete a post-shift inspection on a driver's behalf, with a reason, permanently flagged [DEC-09 — Approved].
 - Record or review incidents.
 - Escalate unresolved issues.
@@ -108,7 +110,7 @@ The following roles are proposed. Final role names and permissions must be confi
 - Manage vehicles, vehicle records and branch transfers.
 - Manage allocation rules and validation settings.
 - Configure service intervals and approve service-configuration overrides.
-- Review odometer exceptions; approve corrections and odometer adjustments.
+- Review odometer exceptions; request corrections and odometer adjustments [DEC-46 — Approved]; approve those requested by someone else.
 - Monitor service compliance.
 - View fleet-wide operational records within assigned scope.
 
@@ -123,6 +125,7 @@ The following roles are proposed. Final role names and permissions must be confi
 - Monitor branch vehicles and drivers.
 - View branch-level KPIs and reports.
 - Review exceptions and approvals within authority.
+- Request odometer corrections and adjustments [DEC-46 — Approved]; approve corrections requested by someone else.
 - Receive escalations for service due and overdue.
 
 **Senior management**
@@ -150,6 +153,7 @@ Approved 2026-11-17. Grants are stored as configuration (roles, permissions, `us
 | allocation.manage (also shift templates and shifts) | — | Branch | All | — | Branch | — | — |
 | odometer.exception.review | — | Branch | All | — | Branch | — | — |
 | odometer.exception.approve (standard) | — | Branch | All | — | Branch | — | — |
+| request an odometer correction or adjustment (uses odometer.exception.review) [DEC-46] | — | Branch | All | — | Branch | — | — |
 | odometer.correction.approve | — | — | All | — | Branch | — | — |
 | odometer.adjustment.approve | — | — | All | — | — | — | — |
 | odometer.no_photo.approve [DEC-03] | — | Branch | All | — | Branch | — | — |
@@ -480,10 +484,26 @@ Where a photograph genuinely cannot be captured (for example, a failed camera or
 - An accepted reading is never edited. A correction creates a new reading that supersedes the old one; both are kept.
 - A correction records the original reading, corrected reading, reason, requester, approver, timestamps and supporting evidence.
 - Corrections require approval by an authorised user other than the requester.
+- **Who may request [DEC-46 — Approved 2026-12-29]:** supervisors and branch managers for their branches, and fleet administrators for the whole company, may request a correction or an odometer adjustment (holders of odometer.exception.review for the branch; no new permission key). Drivers may not; a driver who notices a mistake tells their supervisor. Approval is unchanged: corrections by odometer.correction.approve, adjustments by odometer.adjustment.approve, and nobody approves their own request (DEC-24).
+- **How a correction is recorded [DEC-47 — Approved 2026-12-29]:** only the current accepted reading of a live inspection can be corrected, one open request at a time, and not by the person who entered it or the allocation's driver (DEC-24). The reading's own photo is the supporting evidence, and the reason says what it shows. The approver sees the validation checks run against the corrected value; they inform the decision and do not block it. The driver's typed value stays as typed.
 - Corrected readings trigger recalculation of affected mileage and service status, keeping the previous calculation in history.
 - If an odometer has been replaced, reset, rolled over or otherwise legitimately changed, record a controlled **odometer adjustment** with supporting evidence. Adjustments start a new odometer segment so lifetime kilometres stay continuous for mileage and service calculations.
+- **How an adjustment is recorded [DEC-47 — Approved 2026-12-29]:**
+  - The requester gives the type (replacement, reset, rollover, other), when it happened, the last reading on the old odometer, the first reading on the new one, a reason and an in-app photo of the new odometer.
+  - Lifetime kilometres carry on from the last old reading: new offset = old offset + last old reading − first new reading. For a rollover, new offset = old offset + the rollover point (100,000 or 1,000,000 km), so kilometres driven across the rollover are counted.
+  - If the old odometer could not be read, its latest accepted reading is used and the adjustment is permanently marked so. Kilometres that cannot be known are never estimated.
+  - The adjustment applies to every reading that comes after the last reading taken on the old odometer, by allocation order (§5.8.8), not by device time. Readings still waiting for review are moved to the new segment and checked again. Readings already accepted on the wrong segment are superseded by an identical reading on the new segment, under the same approval.
+  - Nothing changes until the adjustment is approved.
 - Original evidence is never overwritten by edited or corrected images.
 - **Replacement inspection [DEC-45 — Approved 2026-11-25]:** when an inspection is voided after the allocation has moved past that stage (a voided pre-shift inspection while the vehicle is in use or later; a voided post-shift inspection after submission), a holder of allocation.manage for the branch records a replacement inspection for that stage, with a reason, on their own phone with the in-app camera. It is permanently flagged "replacement" and linked to the voided inspection. Its odometer reading never goes through the quick photo check: it needs approval by a holder of odometer.correction.approve who is not the requester and not the driver, like a correction. Supporting evidence is a new in-app photo, or a reference to the voided inspection's odometer photo (kept, never moved). An unaccepted reading of the voided inspection is rejected with the void reason; an accepted one is superseded only when the replacement reading is approved.
+- **What a replacement inspection contains [DEC-48 — Approved 2026-12-29]:** everything an ordinary inspection of that stage contains (§5.6, §5.7): confirming the vehicle, the full checklist, checking the known-damage list and reporting damage not on it, the odometer photo and reading, and in addition the replacement reason. The same rules for required answers, comments and photos apply. Its answers, photos and damage reports describe the vehicle at the time of the replacement, not at the time of the voided inspection, and are always shown that way, with the date and time. The voided inspection keeps its own answers, photos and damage reports unchanged and stays viewable; nothing is copied from it, except that the odometer reading may refer to its odometer photo (DEC-45).
+- **How a replacement inspection is handled [DEC-49 — Approved 2026-12-29]:**
+  - Damage found during the replacement that is not on the known-damage list is reported as usual and verified or disputed by someone else (DEC-42). It is marked as found at a replacement inspection: it may have happened before, during or after the allocation, so the replacement never raises the new-damage flag, records no interval and never presents it as the driver's. Damage reported in the voided inspection stays in the register and counts as known.
+  - A safety-critical defect found during the replacement is flagged as in any inspection, because it is the vehicle's condition now (DEC-21: flags, never blocks).
+  - A replacement is not measured for lateness (DEC-17); the voided inspection keeps its own late flag.
+  - Once a submitted inspection is voided, that stage can only be completed by a replacement, never by a new ordinary inspection.
+  - The person recording it is not the allocation's driver and did not complete the voided inspection (DEC-24).
+  - If its reading is rejected, the replacement is voided and a new one recorded.
 
 #### 5.8.8 Definition of "latest accepted reading"
 
@@ -903,7 +923,7 @@ Development (Phase 1) does not start until:
 
 ## 11. Approval and change control
 
-This document is the approved version 1.20 product baseline (v1.3 approved by the user on 2026-11-17; v1.4–v1.20 record decisions approved on 2026-11-17, 2026-11-18, 2026-11-24 and 2026-11-25).
+This document is the approved version 1.21 product baseline (v1.3 approved by the user on 2026-11-17; v1.4–v1.21 record decisions approved on 2026-11-17, 2026-11-18, 2026-11-24, 2026-11-25 and 2026-12-29).
 
 Approval of this document does not approve any Decision Register item still marked Proposed or Open; those remain configurable proposed defaults until decided individually.
 
@@ -962,3 +982,7 @@ Status values: **Proposed** (recommendation awaiting approval) · **Open** (inpu
 | DEC-43 | Offline capture and missing/late detection | Live Missing / Late list (no names) + 5-minute job recording each overdue inspection once (no exceptions or alerts yet); phone snapshot 12 h back to 24 h ahead; sign-out allowed with a warning, queued items kept per driver; 30-minute unsent warning; refused items reported and resolved by a different supervisor before removal from the phone; only app files and a data-free offline page cached; "minutes overdue" counted from the late threshold | **Approved** (2026-11-25) | Phase 4 |
 | DEC-44 | Reading acceptance before OCR is live | No automatic acceptance without OCR. Clean readings accepted through a quick photo check (photo beside typed reading; batch action, recorded per reading) by odometer.exception.review for the branch; any failed check → full review; "not configured" checks shown, do not route to full review alone; never one's own reading, inspection or allocation (DEC-24) | **Approved** (2026-11-25) | Phase 5 |
 | DEC-45 | Replacing an inspection voided after the allocation moved on | Replacement inspection by allocation.manage with a reason, own phone and in-app camera, permanently flagged and linked to the voided one; its reading approved by odometer.correction.approve, not the requester or the driver; evidence a new photo or a reference to the voided photo; voided inspection's unaccepted reading rejected, an accepted one superseded on approval | **Approved** (2026-11-25) | Phase 5 |
+| DEC-46 | Who may request an odometer correction or adjustment | Supervisors and branch managers (own branches) and fleet administrators (all): holders of odometer.exception.review for the branch, no new permission key. Drivers may not. Approval unchanged (odometer.correction.approve, odometer.adjustment.approve), never one's own request (DEC-24) | **Approved** (2026-12-29) | Phase 5 |
+| DEC-47 | How corrections and odometer adjustments are recorded | As in §5.8.7: corrections of the current accepted reading only, on its own photo; adjustments with last old and first new reading, photo and reason; lifetime km carried on (rollover: by the rollover point); applies by allocation order after the last old reading; waiting readings re-checked, accepted ones superseded under the same approval; unknown km never estimated | **Approved** (2026-12-29) | Phase 5 |
+| DEC-48 | What a replacement inspection contains | The full inspection for that stage again: vehicle confirmation, checklist, known-damage check and new damage reports, odometer photo (new or the voided one) and reading, plus a reason. The answers describe the vehicle at the time of the replacement; the voided inspection keeps its own | **Approved** (2026-12-29) | Phase 5 |
+| DEC-49 | How a replacement inspection is handled | Damage found in it is marked as found at a replacement, without new-damage flag or interval, never presented as the driver's; safety-critical defects flagged as usual; not measured for lateness; the only way to complete a stage whose submitted inspection was voided; not by the driver or the completer of the voided inspection; a rejected reading means void and record again | **Approved** (2026-12-29) | Phase 5 |
