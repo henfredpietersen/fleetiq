@@ -1,9 +1,9 @@
 # FleetIQ — Database Design Specification
 
-**Version:** 1.15
+**Version:** 1.16
 **Status:** Approved (2026-11-17)
 **Database:** PostgreSQL / Supabase PostgreSQL
-**Companion documents:** PRD v1.20 (requirements, Decision Register DEC-xx), Technical Architecture v1.19 (AD-xx)
+**Companion documents:** PRD v1.21 (requirements, Decision Register DEC-xx), Technical Architecture v1.20 (AD-xx)
 
 ---
 
@@ -28,6 +28,7 @@
 | 1.13 | 2026-11-24 | DEC-42 approved (PRD v1.18): `vehicle_damage_items` and `vehicle_damage_evidence` specified as they will be built in slice 4C (zones, severity, statuses, source onboarding/inspection, interval fields, review and repair fields, DEC-24 checks); `inspections.known_damage_reviewed` and `new_damage_flag`. |
 | 1.14 | 2026-11-25 | DEC-43 approved (PRD v1.19); slice 4D built (migrations 049–050, PR #15). New `inspection_watch_findings` (one row per overdue inspection, resolved once) and `inspection_sync_conflicts` (refused queued writes, resolved by another supervisor); functions `inspection_due_status`, `run_inspection_watch` (service role only), `list_overdue_inspections`, `report_sync_conflict`, `resolve_sync_conflict`. |
 | 1.15 | 2026-11-25 | DEC-05, DEC-44 and DEC-45 approved (PRD v1.20). `odometer_readings` gains `review_kind` (quick_check, full) and `reviewed_by`; `odometer_reading_events` gains `quick_checked` and `sent_to_full_review`; `inspections.completed_by_role` gains `supervisor_replacement` with `replaces_inspection_id`. |
+| 1.16 | 2026-12-29 | DEC-46 approved (PRD v1.21): requesters of odometer corrections and adjustments. DEC-48 approved: a replacement has its own full responses, photos and damage items. DEC-47 and DEC-49 approved for slice 5B: `odometer_adjustments` completed (segment, last old reading, basis, rollover point, change time); segment boundary and negative offsets; `review_kind` gains `correction`; `inspections` gains `replacement_reason` and `referenced_odometer_evidence_id`; new event `segment_changed`. |
 
 **Notation.** **[MVP]** = required for the MVP. **[Later]** = planned phase; the table may be created later. Items marked **[DEC-xx]** depend on a pending decision and must be configurable or nullable until approved.
 
@@ -404,16 +405,18 @@ Append-only.
 - started_at (server), device_started_at (untrusted)
 - submitted_at (server), device_submitted_at (untrusted)
 - captured_offline (DEC-06)
-- late_flag (DEC-17, amended: measured from the allocation's planned start / end)
+- late_flag (DEC-17, amended: measured from the allocation's planned start / end); always false for supervisor_replacement [DEC-49 — Approved]
 - safety_defect_flag — a safety-critical item answered Defect (DEC-21: flags, never blocks)
 - exception_status [Phase 5]
 - submitted_by — the person completing it; fixed when the draft is begun (DEC-41)
 - completed_by_role — driver, supervisor_on_behalf (DEC-09, Approved: post-shift only, reason required, permanent), supervisor_replacement (DEC-45, Approved: either stage, only after the stage's inspection was voided and the allocation moved past it; reason required, permanent)
 - replaces_inspection_id, nullable — the voided inspection (same allocation and stage); required when supervisor_replacement
 - on_behalf_reason — required when supervisor_on_behalf
+- replacement_reason — required when supervisor_replacement (DEC-45)
+- referenced_odometer_evidence_id, nullable → odometer_evidence — supervisor_replacement only: the voided inspection's photo, when no new one is taken (DEC-45, Approved; the photo stays with the voided inspection)
 - device_id, device_flag — issued_device, other_device, unknown_device, no_issued_device; set at submit from the current odometer photo's device (DEC-35: flags only)
 - known_damage_reviewed — the completer confirmed the vehicle's known-damage list (required to submit, DEC-42)
-- new_damage_flag — pre-shift inspection reported new damage (submission field, DEC-42)
+- new_damage_flag — pre-shift inspection reported new damage (submission field, DEC-42); always false for supervisor_replacement [DEC-49 — Approved]
 - voided_at, void_reason, voided_by
 - client_submission_id
 - created_at, updated_at
@@ -425,6 +428,7 @@ Constraints:
 - `UNIQUE (company_id, submitted_by, client_submission_id)`.
 - Submitted rows are immutable except voiding; void is final; no delete grant, no client write grants (writes only through the inspection functions).
 - Voiding does not move the allocation back (DEC-41).
+- A supervisor_replacement has its own responses, photos, damage items and known-damage confirmation, describing the vehicle at its own `started_at` / `submitted_at` (DEC-48, Approved). The voided inspection's rows are never copied or changed.
 
 ### inspection_requests (DEC-06, DEC-41)
 Append-only idempotency ledger for every inspection write.
@@ -432,7 +436,7 @@ Append-only idempotency ledger for every inspection write.
 - company_id
 - actor_id
 - client_submission_id
-- function_name — begin, save_responses, attach_odometer, attach_photo, submit, void
+- function_name — begin, save_responses, attach_odometer, attach_photo, submit, void; slice 5B adds begin_replacement and reference_photo
 - request_hash
 - inspection_id
 - created_at
@@ -471,7 +475,7 @@ Known-damage register.
 - source — `inspection`, `onboarding`
 - reported_in_inspection_id, nullable (inspection source)
 - reported_by, reported_at (server), device_reported_at (untrusted), captured_offline
-- interval_previous_allocation_id, interval_previous_inspection_id, nullable — pre-shift reports: the vehicle's previous allocation and its post-shift inspection, by allocation chronology
+- interval_previous_allocation_id, interval_previous_inspection_id, nullable — pre-shift reports: the vehicle's previous allocation and its post-shift inspection, by allocation chronology; null when reported in a supervisor_replacement, because the time of the damage is unknown [DEC-49 — Approved]
 - reviewed_by, reviewed_at, review_reason — verify/dispute by allocation.manage for the branch
 - repaired_by, repaired_at, repair_note — by service.record.create
 - incident_id, nullable — reserved for incidents (Phase 9)
@@ -567,11 +571,12 @@ Continuous lifetime kilometres across replacements and rollovers.
 - segment_number
 - starts_at
 - ends_at, nullable
-- offset_km — added to displayed reading to give lifetime km
-- created_by_adjustment_id, nullable
+- offset_km — added to displayed reading to give lifetime km; may be negative after an adjustment (a fitted odometer that already shows more) [DEC-47 — Approved]
+- starts_after_planned_start_at, starts_after_stage, nullable — the boundary by allocation chronology: the last reading on the previous odometer; null for segment 1 [DEC-47 — Approved]
+- created_by_adjustment_id, nullable → odometer_adjustments
 - created_at
 
-`lifetime_km = displayed_km + offset_km`. Exactly one open segment per vehicle.
+`lifetime_km = displayed_km + offset_km`. Exactly one open segment per vehicle. A reading's segment is the latest one whose boundary lies before the reading's allocation and stage.
 
 ### odometer_evidence
 One record per odometer photo capture for an inspection stage; retakes kept.
@@ -634,7 +639,7 @@ A candidate reading and its acceptance state. Accepted rows are immutable.
 - validation_settings_id → odometer_validation_settings
 - supersedes_reading_id, nullable → odometer_readings
 - exception_summary
-- review_kind, nullable — `quick_check`, `full` (DEC-44); how a reviewer accepted it
+- review_kind, nullable — `quick_check`, `full` (DEC-44), `correction` (decided through odometer.correction.approve or odometer.adjustment.approve, never in the review queues) [DEC-47 — Approved]; how a reviewer accepted it
 - reviewed_by, nullable — never the submitter, the inspection's completer or the allocation's driver (DEC-24, database check)
 - client_submission_id — unique
 - submitted_at
@@ -650,7 +655,8 @@ Constraints:
 - `CHECK (reading_status <> 'accepted' OR (accepted_reading_km IS NOT NULL AND accepted_at IS NOT NULL AND acceptance_method IS NOT NULL))`.
 - `CHECK (acceptance_method <> 'no_photo_exception' OR approval_id IS NOT NULL)`.
 - Partial unique: one accepted reading per `(allocation_id, inspection_stage) WHERE reading_status = 'accepted'`.
-- Trigger: once `reading_status = 'accepted'`, the only permitted change is `reading_status → superseded` when a correction referencing it is accepted. Value columns cannot change.
+- Trigger: once `reading_status = 'accepted'`, the only permitted change is `reading_status → superseded` when a correction referencing it is accepted. Value columns cannot change. A deferred constraint trigger refuses a superseded reading that no other reading supersedes.
+- `segment_id` changes only while the reading is not accepted, and only by an approved adjustment (recorded event `segment_changed`) [DEC-47 — Approved].
 - No delete grant.
 
 The OCR value, the driver value and the accepted value are kept separately. Only accepted, non-superseded values feed official calculations.
@@ -660,7 +666,7 @@ Append-only lifecycle log.
 - id
 - company_id
 - odometer_reading_id
-- event_type — submitted, ocr_completed, validated, exception_created, quick_checked, sent_to_full_review, reviewed, accepted, rejected, correction_requested, corrected, superseded
+- event_type — submitted, ocr_completed, validated, exception_created, quick_checked, sent_to_full_review, reviewed, accepted, rejected, correction_requested, corrected, superseded; slice 5B adds segment_changed
 - previous_value, new_value (jsonb)
 - reason
 - actor_id
@@ -714,18 +720,24 @@ Exception types:
 - company_id
 - branch_id
 - vehicle_id
-- previous_reading_km
-- new_reading_km
+- previous_segment_id → odometer_segments — the segment open when requested; approval is refused if it is no longer the open one
+- last_old_reading_id, nullable → odometer_readings — the last reading taken on the old odometer; later readings by allocation chronology belong to the new segment
+- previous_reading_km — last reading shown on the old odometer
+- previous_reading_basis — `read_at_change`, `latest_accepted` (the old odometer could not be read; permanent) [DEC-47 — Approved]
+- new_reading_km — first reading shown on the new odometer
+- rollover_at_km, nullable — 100000 or 1000000; required when adjustment_type is rollover, otherwise null
+- changed_at — when the odometer changed, as stated by the requester
 - adjustment_type — replacement, reset, rollover, other
 - reason
-- evidence_file_id
-- requested_by
+- evidence_file_id — in-app photo of the new odometer, taken by the requester (purpose `odometer`)
+- requested_by — a holder of odometer.exception.review for the branch, never a driver (DEC-46, Approved)
+- client_submission_id
 - approval_id
 - approved_by, approved_at
 - new_segment_id → odometer_segments
 - created_at
 
-`CHECK (approved_by IS NULL OR approved_by <> requested_by)`. An adjustment never erases the historic reading sequence.
+`CHECK (approved_by IS NULL OR approved_by <> requested_by)`. One pending adjustment per vehicle. Only the approval fields and `new_segment_id` are ever set, once, on approval; no delete. The decision (pending, approved, rejected, cancelled) lives in `approvals`. An adjustment never erases the historic reading sequence.
 
 ## 9. Mileage calculation model [MVP]
 
@@ -1045,6 +1057,7 @@ The authoritative record of every controlled decision.
 Constraints:
 - `CHECK (decided_by IS NULL OR decided_by <> requested_by)` (DEC-24, Approved).
 - Additional segregation rules (e.g. not the allocation's driver, including for `licence_override`) enforced in the approval service and by trigger.
+- `odometer_correction` covers corrections and replacement readings (payload `kind`: `correction`, `replacement`); at most one pending per reading. Deciding permission: `odometer_correction` → odometer.correction.approve, `odometer_adjustment` → odometer.adjustment.approve. Requesters: DEC-46.
 
 ## 18. Background jobs [MVP]
 
@@ -1105,8 +1118,10 @@ Canonical values, used by `CHECK` constraints and referenced by the PRD and Tech
 | reading.reading_status | submitted, awaiting_review, accepted, rejected, superseded |
 | reading.review_status | not_required, pending, approved, rejected |
 | reading.acceptance_method | auto_rule, reviewer, no_photo_exception |
-| reading.review_kind | quick_check, full |
+| reading.review_kind | quick_check, full, correction [DEC-47 — Approved] |
 | inspection.completed_by_role | driver, supervisor_on_behalf, supervisor_replacement |
+| adjustment.adjustment_type | replacement, reset, rollover, other |
+| adjustment.previous_reading_basis | read_at_change, latest_accepted [DEC-47 — Approved] |
 | mileage.calculation_status | confirmed, provisional, incomplete, invalid |
 | exception.status | open, in_review, resolved, dismissed |
 | service.km_status / time_status / effective_status | baseline_required, normal, approaching, due, overdue |
@@ -1250,4 +1265,4 @@ The design is acceptable when:
 
 ---
 
-**Important implementation rule:** This specification (v1.15, approved 2026-11-25) defines the intended logical database design. Do not create production tables or migrations from it until the pre-development gate in PRD §10 is passed and the actual application repository and database have been inspected.
+**Important implementation rule:** This specification (v1.16; v1.15 approved 2026-11-25, DEC-46 to DEC-49 approved 2026-12-29) defines the intended logical database design. Do not create production tables or migrations from it until the pre-development gate in PRD §10 is passed and the actual application repository and database have been inspected.

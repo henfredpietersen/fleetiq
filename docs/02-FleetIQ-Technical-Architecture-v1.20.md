@@ -1,9 +1,9 @@
 # FleetIQ — Technical Architecture
 
-**Version:** 1.19
+**Version:** 1.20
 **Status:** Approved (2026-11-17)
 **Product:** Internal fleet-management and operational intelligence platform
-**Companion documents:** PRD v1.20 (requirements and Decision Register DEC-xx), Database Design Specification v1.15
+**Companion documents:** PRD v1.21 (requirements and Decision Register DEC-xx), Database Design Specification v1.16
 
 ---
 
@@ -32,6 +32,7 @@
 | 1.17 | 2026-11-24 | DEC-42 approved and DEC-09 detail confirmed (PRD v1.18). §6.2: known-damage register in the inspection (confirmation required before submit), damage reports through the inspection functions with the same evidence rules, onboarding load, review functions; supervisor on-behalf post-shift through its own begin function and the same completer check. |
 | 1.18 | 2026-11-25 | DEC-43 approved (PRD v1.19); slice 4D built (migrations 049–050, PR #15). §6.9: one queue path for every inspection write, 24-hour snapshot, ordered idempotent sending, retry vs conflict classification, sign-out keeps queued items per profile, 30-minute driver warning, conflicts reported to the server and resolved by another supervisor before the phone may drop them; what the service worker caches. §11: `inspection_watch` job (every 5 minutes; pg_cron + Node worker on RSAWEB). |
 | 1.19 | 2026-11-25 | DEC-05, DEC-44 and DEC-45 approved (PRD v1.20). §6.5: blind entry approved. §7.2: before OCR is live no automatic acceptance; clean readings accepted through a quick photo check (batch action recorded per reading), flagged readings through full review. §6.2 and §7.6: replacement inspection after a late void, its reading approved like a correction. |
+| 1.20 | 2026-12-29 | DEC-46 approved (PRD v1.21): who may request odometer corrections and adjustments. DEC-48 approved: a replacement inspection repeats the full checklist. DEC-47 (recording rules, segment offset and boundary) and DEC-49 (handling of replacement inspections) approved for slice 5B. §7.1 and §7.6 updated. |
 
 ---
 
@@ -332,7 +333,7 @@ As built in slice 4D [DEC-43]:
 | rejected | Not usable; reason recorded |
 | superseded | Replaced by a correction; kept for history |
 
-Acceptance method: `auto_rule`, `reviewer`, `no_photo_exception` (DEC-03).
+Acceptance method: `auto_rule`, `reviewer`, `no_photo_exception` (DEC-03). An approved correction, replacement reading or adjustment re-issue is a person's decision, so it uses `reviewer`, with `review_kind = correction` to tell it apart from the quick check and full review [DEC-47 — Approved].
 
 ### 7.2 Auto-acceptance rule
 
@@ -384,9 +385,16 @@ The accepted, non-superseded reading belonging to the vehicle's most recent allo
 
 - Corrections are append-only: a new reading with `supersedes_reading_id` is created; the old reading becomes `superseded`. An accepted reading's values cannot be updated (database trigger).
 - Every correction requires an approval from a user other than the requester.
+- Requests (DEC-46, Approved): a correction or an adjustment is requested by a holder of odometer.exception.review for the branch (supervisor, branch manager, fleet administrator), never by a driver. The database function checks it; the UI only hides it.
+- A correction request is a pending `approvals` row (`odometer_correction`); no reading exists until it is approved. On approval, in one transaction, the old reading becomes `superseded` and the new one is inserted as accepted with `supersedes_reading_id`, the same photo, segment and driver value. A deferred constraint refuses a `superseded` reading without a successor [DEC-47 — Approved].
 - Replacement inspection (DEC-45, Approved): after a void on an allocation that has moved past that stage, an allocation.manage holder records a replacement inspection (`completed_by_role = supervisor_replacement`, `replaces_inspection_id`) with a reason. Its reading skips the quick check and becomes an `approvals` row (`odometer_correction`) decided by an odometer.correction.approve holder who is neither the requester nor the driver; evidence is a new in-app photo or a reference to the voided inspection's odometer evidence. The voided inspection's unaccepted reading is rejected; an accepted one is superseded only by the approved replacement reading.
+- Replacement contents (DEC-48, Approved): the same steps, functions and submit rules as an ordinary inspection of that stage, on the voided inspection's template version, plus the reason. Responses, photos and damage items belong to the replacement and carry its own times; nothing is copied from the voided inspection and its rows never change. Every view of a replacement states that it describes the vehicle at the time of the replacement.
+- A referenced odometer photo stays attached to the voided inspection: the reading points to that `odometer_evidence` row, and the duplicate-image check ignores the row it points to. Neither inspection.submit nor a new permission key is needed: uploads for the purposes `odometer` and `inspection` are also allowed to holders of allocation.manage (as `damage` already is, DEC-42), and `odometer` to holders of odometer.exception.review.
+- Replacement handling [DEC-49 — Approved]: `new_damage_flag` and `late_flag` stay false; `safety_defect_flag` is computed as usual; damage items get no interval, and reads derive "found at a replacement inspection" from the inspection's `completed_by_role`. The ordinary begin functions refuse a stage whose latest inspection was voided after submission.
 - Corrections trigger recalculation of affected mileage and service status.
 - Odometer replacement, reset or rollover is recorded as an approved `odometer_adjustment`, which opens a new `odometer_segment` with an offset. Calculations use `lifetime_km = displayed_km + segment_offset_km`, so service distance and mileage remain continuous.
+- Offset [DEC-47 — Approved]: `new_offset = old_offset + last_old_km − first_new_km`, which may be negative; for a rollover, `new_offset = old_offset + rollover_at_km`. The segment of a reading is chosen by allocation chronology (§7.5) from the segment's boundary, never by the time the reading arrived, so a late offline reading from before the change still lands on the old segment. On approval, later readings that are not yet accepted are moved to the new segment and validated again (recorded events); later accepted ones are re-issued as superseding readings with the same displayed value.
+- Until mileage exists (Phase 7), a correction, replacement or adjustment re-validates the vehicle's later waiting readings and updates the vehicle's odometer cache; there are no stored mileage results to recalculate.
 
 ## 8. Service monitoring architecture
 
@@ -473,7 +481,7 @@ Store notification status, recipient, delivery attempts, acknowledgement and esc
 - UUID identifiers.
 - No image binaries in tables; private object references only.
 
-Full design: Database Design Specification v1.15.
+Full design: Database Design Specification v1.16.
 
 ## 11. Background processing
 
