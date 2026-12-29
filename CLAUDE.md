@@ -1,6 +1,6 @@
 # FleetIQ — Claude Code rules
 
-Detail for every rule lives in docs/CONTEXT.md (digest). Full docs: PRD, ARCH, DB in /docs (v1.4, read-only).
+Detail for every rule lives in docs/CONTEXT.md (digest). Full docs: PRD, ARCH, DB in /docs (PRD v1.20, ARCH v1.19, DB v1.15; read-only).
 
 ## A. Rules
 

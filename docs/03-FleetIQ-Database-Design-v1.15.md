@@ -1,9 +1,9 @@
 # FleetIQ — Database Design Specification
 
-**Version:** 1.5
+**Version:** 1.15
 **Status:** Approved (2026-11-17)
 **Database:** PostgreSQL / Supabase PostgreSQL
-**Companion documents:** PRD v1.7 (requirements, Decision Register DEC-xx), Technical Architecture v1.7 (AD-xx)
+**Companion documents:** PRD v1.20 (requirements, Decision Register DEC-xx), Technical Architecture v1.19 (AD-xx)
 
 ---
 
@@ -18,6 +18,16 @@
 | 1.3 | 2026-11-17 | **Approved by the user as the logical database baseline.** Items marked Proposed, Open, Pending or [DEC-xx] remain configurable/nullable until their decisions are approved individually. |
 | 1.4 | 2026-11-17 | AD-01, AD-05 and DEC-34 approved. `profiles.email` required for staff users. Default values documented for `odometer_validation_settings` (DEC-12, 14, 16–18); DEC-13 and DEC-15 have no default until set. |
 | 1.5 | 2026-11-17 | DEC-19 (config precedence), DEC-20 (baseline evidence + maintenance-admin verification) and DEC-31 (fleet-admin transfer approval) approved. Companion versions aligned. |
+| 1.6 | 2026-11-17 | DEC-01, DEC-02 and DEC-22 approved (PRD v1.11). §5: driver exclusion constraint is now required; `handover_segment` stays reserved and is not created in the MVP; added `licence_class_rules` and `vehicle_allocations.licence_class_check`; shift template and shift status values added to the status catalogue. DEC-20 verifier wording aligned with PRD v1.10. §26 updated. |
+| 1.7 | 2026-11-18 | DEC-22 amended: `licence_class_rules` removed; added `vehicles.required_licence_code` and the fixed `licence_code_coverage(held, required)` function per regulation 99 of the National Road Traffic Regulations, 2000 (GN R.225 of 17 March 2000); `driver_licences.licence_code` limited to the legal codes; `licence_class_check = not_configured` now means the vehicle has no required code. |
+| 1.8 | 2026-11-18 | DEC-39 and DEC-40 approved (PRD v1.13). `vehicle_allocations`: added `opened_at`, `opened_by`, `opened_on_behalf` (set once when the allocation is started; on-behalf starts permanently identifiable); allocation creation, start, no-show and amendment rules added to the constraints; `allocation_settings` defaults (start window 60 min, no-show grace 30 min). |
+| 1.9 | 2026-11-18 | DEC-40 amended (PRD v1.14): the start transition also refuses a vehicle that is no longer available (`vehicle_not_available` added to the start blockers; Phase 4 carry-over C1). |
+| 1.10 | 2026-11-18 | Phase 4 decisions approved (PRD v1.15): DEC-03, DEC-04, DEC-06, DEC-07, DEC-09, DEC-21, DEC-27, DEC-29, DEC-35. `evidence_files`: odometer evidence must be `in_app_camera`; `exif_gps_stripped` replaced by restricted location columns; `captured_offline`; retention 5 years. `company_devices` approved (record, not block). `inspections.completed_by_role` approved. |
+| 1.11 | 2026-11-24 | Slice 4A built (migrations 036–039, PR #12) and DEC-17 amended / DEC-41 approved (PRD v1.16). §6 brought in line with the build: `inspections` gains `vehicle_confirmed`, device and server times, `captured_offline`, `safety_defect_flag`, `on_behalf_reason`; idempotency per (company, submitted_by, client_submission_id); new `inspection_requests` ledger; `allow_na` item configuration. Late windows are measured from the allocation's planned start/end; until `odometer_validation_settings` exists they come from `allocation_settings()`. |
+| 1.12 | 2026-11-24 | Slice 4B built (migrations 040–045, PR #13); defaults confirmed (PRD v1.17). `company_devices` as built (device_key, one open assignment per driver); `evidence_files` / `evidence_upload_slots` gain restricted location columns, `captured_offline`, `device_id`, with column-level SELECT grants that exclude the location; `evidence_access_log.access_type` gains `location_viewed`; `inspections.device_id` / `device_flag`; new `camera_notice_acknowledgements`. |
+| 1.13 | 2026-11-24 | DEC-42 approved (PRD v1.18): `vehicle_damage_items` and `vehicle_damage_evidence` specified as they will be built in slice 4C (zones, severity, statuses, source onboarding/inspection, interval fields, review and repair fields, DEC-24 checks); `inspections.known_damage_reviewed` and `new_damage_flag`. |
+| 1.14 | 2026-11-25 | DEC-43 approved (PRD v1.19); slice 4D built (migrations 049–050, PR #15). New `inspection_watch_findings` (one row per overdue inspection, resolved once) and `inspection_sync_conflicts` (refused queued writes, resolved by another supervisor); functions `inspection_due_status`, `run_inspection_watch` (service role only), `list_overdue_inspections`, `report_sync_conflict`, `resolve_sync_conflict`. |
+| 1.15 | 2026-11-25 | DEC-05, DEC-44 and DEC-45 approved (PRD v1.20). `odometer_readings` gains `review_kind` (quick_check, full) and `reviewed_by`; `odometer_reading_events` gains `quick_checked` and `sent_to_full_review`; `inspections.completed_by_role` gains `supervisor_replacement` with `replaces_inspection_id`. |
 
 **Notation.** **[MVP]** = required for the MVP. **[Later]** = planned phase; the table may be created later. Items marked **[DEC-xx]** depend on a pending decision and must be configurable or nullable until approved.
 
@@ -152,14 +162,21 @@ Supports rate limiting and lockout for PIN sign-in (AD-08). Append-only.
 - succeeded — boolean
 - occurred_at
 
-### company_devices (DEC-35, Proposed)
+### company_devices (DEC-35, Approved: record, do not block)
 - id
 - company_id
 - branch_id
-- device_label / asset_tag
+- device_key — random UUID generated by the app on the phone; untrusted; `UNIQUE (company_id, device_key)`
+- asset_tag, label
 - assigned_driver_id, nullable
-- assigned_from, assigned_to
-- status — active, lost, retired
+- assigned_from, assigned_to — the current assignment (earlier ones are kept in the audit log)
+- status — active, lost, retired (retired is final; lost/retired closes the assignment)
+- created_by, created_at, updated_at
+
+One open assignment per driver (partial unique). Managed only through functions by holders of driver.manage for the branch; nobody assigns or changes the device assigned to themselves (DEC-24). No delete.
+
+### camera_notice_acknowledgements (PRD §6, DEC-29)
+Append-only: company_id, profile_id, notice_version, acknowledged_at; `UNIQUE (company_id, profile_id, notice_version)`. Readable only by the person themselves.
 
 ### Helper function
 `has_permission(permission_key text, target_branch_id uuid) returns boolean` — used by RLS policies and server services.
@@ -180,6 +197,7 @@ Supports rate limiting and lockout for PIN sign-in (AD-08). Append-only.
 - engine_number
 - fuel_type
 - transmission
+- required_licence_code, nullable — lowest legal driving-licence code the vehicle needs: A1, A, B, C1, C, EB, EC1, EC (`CHECK`); set by holders of vehicle.manage from GVM/GCM and towing (DEC-22)
 - administrative_status — `available`, `in_maintenance`, `out_of_service`, `retired`
 - current_odometer_km — cache only
 - current_odometer_reading_id, nullable — reference to the latest accepted reading
@@ -232,7 +250,7 @@ Constraint: exclusion — no overlapping ranges per vehicle.
 - company_id
 - driver_id
 - licence_number
-- licence_code / class
+- licence_code — one of A1, A, B, C1, C, EB, EC1, EC (`CHECK`); a driver holding several codes has one row per code
 - issue_date
 - expiry_date
 - prdp_required, prdp_expiry_date, nullable
@@ -242,7 +260,25 @@ Constraint: exclusion — no overlapping ranges per vehicle.
 
 Access to licence numbers and evidence is restricted (`driver.licence.view_sensitive`).
 
+### Licence code coverage (DEC-22, Approved as amended 2026-11-18)
+Fixed by law, not configuration: regulation 99 of the National Road Traffic Regulations, 2000 (GN R.225 of 17 March 2000). Implemented once as an IMMUTABLE function `licence_code_coverage(held text, required text) returns boolean`, mirrored by a pure TypeScript domain function with identical tests:
+
+| Required code | Also satisfied by |
+|---|---|
+| A1 | A |
+| A | — |
+| B | C1, C, EB, EC1, EC |
+| C1 | C, EC1, EC |
+| C | EC |
+| EB | EC1, EC |
+| EC1 | EC |
+| EC | — |
+
+A code always covers itself. A driver satisfies a vehicle when any current, verified `driver_licences` row covers `vehicles.required_licence_code`. A vehicle with no required code cannot be class-checked: the allocation is allowed and marked `licence_class_check = 'not_configured'` (§5). Licence restriction codes are not checked in the MVP.
+
 ## 5. Shifts and allocations [MVP]
+
+Shift templates and shifts are managed by holders of `allocation.manage` in the same scope (PRD §4.2).
 
 ### shift_templates
 - id
@@ -251,8 +287,10 @@ Access to licence numbers and evidence is restricted (`driver.licence.view_sensi
 - name
 - start_time
 - end_time
-- crosses_midnight
-- status
+- crosses_midnight — must equal `end_time <= start_time` (`CHECK`)
+- status — `active`, `archived`
+
+`UNIQUE (company_id, branch_id, lower(name))` among active templates.
 
 ### shifts
 - id
@@ -264,9 +302,14 @@ Access to licence numbers and evidence is restricted (`driver.licence.view_sensi
 - scheduled_start_at
 - scheduled_end_at
 - actual_start_at, actual_end_at
-- status
+- status — `scheduled`, `cancelled`
+- created_by
+- created_at, updated_at
 
-`CHECK (scheduled_end_at > scheduled_start_at)`.
+Constraints:
+- `CHECK (scheduled_end_at > scheduled_start_at)`.
+- `shift_date` must equal the Africa/Johannesburg date of `scheduled_start_at` (`CHECK`).
+- A shift created from a template is unique per `(shift_template_id, shift_date)` while not cancelled.
 
 ### vehicle_allocations
 - id
@@ -281,9 +324,14 @@ Access to licence numbers and evidence is restricted (`driver.licence.view_sensi
 - released_at, nullable
 - active_period — generated `tstzrange(planned_start_at, coalesce(released_at, planned_end_at))`
 - status — `planned`, `pre_inspection_pending`, `in_use`, `post_inspection_pending`, `closed`, `closed_with_exceptions`, `cancelled`, `no_show`
-- allocation_type — `standard`; `handover_segment` reserved (DEC-02)
+- allocation_type — `standard`; `handover_segment` reserved and not created in the MVP (DEC-02, Approved)
 - previous_allocation_id, nullable — the vehicle's previous allocation, set at creation (supports unaccounted distance)
-- licence_override_approval_id, nullable (DEC-22)
+- licence_class_check — `matched`, `override_approved`, `not_configured` (vehicle has no `required_licence_code`) (DEC-22, Approved)
+- licence_override_approval_id, nullable — required when `licence_class_check = 'override_approved'`
+- opened_at, nullable — when the allocation was started (planned → pre_inspection_pending) (DEC-40)
+- opened_by, nullable — who started it (the driver, or an allocation.manage holder on the driver's behalf)
+- opened_on_behalf boolean, default false — true when opened_by is not the driver; set once, never changed
+- client_submission_id — idempotency per creator
 - created_by
 - closed_by, nullable
 - created_at, updated_at
@@ -291,10 +339,16 @@ Access to licence numbers and evidence is restricted (`driver.licence.view_sensi
 Constraints:
 - `UNIQUE (id, vehicle_id, driver_id, shift_id, branch_id)` (for composite FKs).
 - `EXCLUDE USING gist (vehicle_id WITH =, active_period WITH &&) WHERE (status NOT IN ('cancelled','no_show'))`.
-- If DEC-01 restricts drivers to one vehicle at a time: the same exclusion on `driver_id`.
+- `EXCLUDE USING gist (driver_id WITH =, active_period WITH &&) WHERE (status NOT IN ('cancelled','no_show'))` — a driver uses one vehicle at a time (DEC-01, Approved).
 - Company and branch of vehicle, driver and shift must match the allocation (trigger or composite FK).
 - Status transitions only through the allocation service function; invalid transitions rejected by trigger.
 - `closed` only when both stages have an accepted reading and no open exceptions; `closed_with_exceptions` requires `closed_by` with permission.
+- Licence eligibility (DEC-22, Approved) is checked by the allocation function for the planned period: no verified licence, or a licence or required PrDP expiring before `planned_end_at`, refuses the allocation (no override). A licence code that does not cover the vehicle's `required_licence_code` (per `licence_code_coverage`) is requested as an `approvals` row (`licence_override`); the allocation is created only by the approval effect, decided by a different `allocation.manage` holder for the branch who is not the driver.
+
+- Creation (DEC-39, Approved): planned times within the shift's scheduled window; vehicle, driver and shift in the same branch; vehicle `administrative_status = 'available'` and not archived. Branch transfer and driver deactivation are refused while the vehicle or driver has allocations not in `cancelled`, `no_show`, `closed`, `closed_with_exceptions` that end after now.
+- Start (DEC-40, Approved): planned → pre_inspection_pending by the allocation's driver, or by an `allocation.manage` holder for the branch on the driver's behalf with a reason (`opened_on_behalf = true`). Allowed from `planned_start_at − open_before_start_minutes` until `planned_end_at`; licence validity (DEC-22) and vehicle availability (`administrative_status = 'available'`, not archived; amended 2026-11-18, Phase 4 C1) re-checked. `opened_at`, `opened_by`, `opened_on_behalf` set together, once (CHECK: all null or all set; immutable afterwards).
+- No-show (DEC-40): pre_inspection_pending → no_show by `allocation.manage`, with a reason, only after `planned_start_at + no_show_grace_minutes`. Cancel: reason required. Amend planned times: reason required, within the shift window, only in planned or pre_inspection_pending.
+- `allocation_settings(company_id)` holds the configurable defaults: `open_before_start_minutes` 60, `no_show_grace_minutes` 30.
 
 Note: an allocation whose `released_at` is null still occupies its planned window; an overrunning allocation must be released or extended before another allocation can overlap.
 
@@ -333,7 +387,7 @@ Append-only.
 - applies_to_stage — pre_shift, post_shift, both
 - sequence
 - severity_rule
-- configuration (jsonb)
+- configuration (jsonb) — `allow_na` (boolean; only on ok/defect items, DEC-41)
 
 ### inspections
 - id
@@ -345,24 +399,45 @@ Append-only.
 - allocation_id
 - template_id
 - inspection_stage — `pre_shift`, `post_shift`
-- client_submission_id — unique
-- started_at
-- completed_at
-- submitted_at
-- server_received_at
 - status — `draft`, `submitted`, `void`
-- late_flag
-- exception_status
-- submitted_by
-- completed_by_role — driver, supervisor_on_behalf (DEC-09)
+- vehicle_confirmed
+- started_at (server), device_started_at (untrusted)
+- submitted_at (server), device_submitted_at (untrusted)
+- captured_offline (DEC-06)
+- late_flag (DEC-17, amended: measured from the allocation's planned start / end)
+- safety_defect_flag — a safety-critical item answered Defect (DEC-21: flags, never blocks)
+- exception_status [Phase 5]
+- submitted_by — the person completing it; fixed when the draft is begun (DEC-41)
+- completed_by_role — driver, supervisor_on_behalf (DEC-09, Approved: post-shift only, reason required, permanent), supervisor_replacement (DEC-45, Approved: either stage, only after the stage's inspection was voided and the allocation moved past it; reason required, permanent)
+- replaces_inspection_id, nullable — the voided inspection (same allocation and stage); required when supervisor_replacement
+- on_behalf_reason — required when supervisor_on_behalf
+- device_id, device_flag — issued_device, other_device, unknown_device, no_issued_device; set at submit from the current odometer photo's device (DEC-35: flags only)
+- known_damage_reviewed — the completer confirmed the vehicle's known-damage list (required to submit, DEC-42)
+- new_damage_flag — pre-shift inspection reported new damage (submission field, DEC-42)
 - voided_at, void_reason, voided_by
-- created_at
+- client_submission_id
+- created_at, updated_at
 
 Constraints:
 - Composite FK to `vehicle_allocations` (§2.1).
 - `UNIQUE (id, allocation_id, inspection_stage)`.
 - Partial unique: `UNIQUE (allocation_id, inspection_stage) WHERE status <> 'void'`.
-- No delete grant.
+- `UNIQUE (company_id, submitted_by, client_submission_id)`.
+- Submitted rows are immutable except voiding; void is final; no delete grant, no client write grants (writes only through the inspection functions).
+- Voiding does not move the allocation back (DEC-41).
+
+### inspection_requests (DEC-06, DEC-41)
+Append-only idempotency ledger for every inspection write.
+- id
+- company_id
+- actor_id
+- client_submission_id
+- function_name — begin, save_responses, attach_odometer, attach_photo, submit, void
+- request_hash
+- inspection_id
+- created_at
+
+`UNIQUE (company_id, actor_id, client_submission_id)`. RLS on, no policy and no client grant (internal).
 
 ### inspection_responses
 - id
@@ -386,28 +461,42 @@ Constraints:
 
 Original file metadata (filename, MIME, size, timestamps) lives in `evidence_files`.
 
-### vehicle_damage_items
+### vehicle_damage_items (DEC-42, Approved)
 Known-damage register.
-- id
-- company_id
-- branch_id
-- vehicle_id
-- zone — e.g. front_bumper, left_rear_door
+- id, company_id, branch_id, vehicle_id
+- zone — front_bumper, bonnet, windscreen, roof, rear_bumper, rear_boot_load_area, left_front, left_rear, right_front, right_rear, wheels_tyres, interior, other
+- severity — minor, moderate, major
 - description
-- severity
-- status — `reported`, `verified`, `repaired`, `disputed`
-- first_reported_inspection_id
-- first_reported_by
-- verified_by, verified_at, nullable
-- repaired_at, nullable
-- incident_id, nullable
-- created_at, updated_at
+- status — `reported`, `verified`, `disputed`, `repaired` (reported → verified | disputed; verified → repaired; disputed and repaired final)
+- source — `inspection`, `onboarding`
+- reported_in_inspection_id, nullable (inspection source)
+- reported_by, reported_at (server), device_reported_at (untrusted), captured_offline
+- interval_previous_allocation_id, interval_previous_inspection_id, nullable — pre-shift reports: the vehicle's previous allocation and its post-shift inspection, by allocation chronology
+- reviewed_by, reviewed_at, review_reason — verify/dispute by allocation.manage for the branch
+- repaired_by, repaired_at, repair_note — by service.record.create
+- incident_id, nullable — reserved for incidents (Phase 9)
+- client_submission_id; created_at, updated_at
+
+Constraints: `CHECK (reviewed_by <> reported_by)`, `CHECK (repaired_by <> reported_by)` (DEC-24); status transitions only through the review functions; idempotency `UNIQUE (company_id, reported_by, client_submission_id)`; no delete. Readable by allocation.manage / reports.view for the branch and by a driver holding a live allocation for the vehicle (list only; photos stay behind evidence access rules).
 
 ### vehicle_damage_evidence
 - damage_item_id
-- evidence_file_id
-- inspection_id, nullable
-- PK (damage_item_id, evidence_file_id)
+- evidence_file_id — unique across all evidence links; purpose `damage`, `in_app_camera`, uploaded by the person adding it
+- company_id, added_by, added_at
+- Append-only.
+
+### inspection_watch_findings (DEC-43)
+- id, company_id, branch_id, allocation_id, inspection_stage
+- finding — `overdue`
+- detected_at (server), resolved_at, resolution — submitted, submitted_late, not_applicable
+- `UNIQUE (allocation_id, inspection_stage, finding)`: recorded once by `run_inspection_watch()` (service role only, job `inspection_watch`); only the resolution can be set, once; no delete. Readable by allocation.manage / reports.view. Phase 5 exceptions and Phase 8 alerts read it.
+- Due status comes from one function, `inspection_due_status()`: pre-shift overdue after planned start + pre_shift_late_minutes while planned / pre_inspection_pending; post-shift overdue after planned end + post_shift_late_minutes while in_use / post_inspection_pending; cancelled and no-show are not applicable. "Minutes overdue" counts from that threshold. The live list is `list_overdue_inspections()` (no driver names).
+
+### inspection_sync_conflicts (DEC-43)
+- id, company_id, branch_id, allocation_id, inspection_id (nullable)
+- reported_by, client_submission_id (of the refused queued item), function_name, refusal_code, refusal_message, device_time (untrusted), reported_at (server)
+- resolved_by, resolved_at, resolution_note, resolve_client_submission_id
+- Holds the refusal only, never photos, answers or readings. Reported by the allocation's driver or the on-behalf completer (`report_sync_conflict`, idempotent); resolved by a different allocation.manage holder with a note (`resolve_sync_conflict`, `CHECK (resolved_by <> reported_by)`, DEC-24). Only the resolution can change, once; no delete.
 
 ## 7. Evidence storage entities [MVP]
 
@@ -426,15 +515,16 @@ One row per stored file. Insert-only.
 - capture_source — `in_app_camera`, `gallery`, `file_upload`, `import`
 - device_capture_at, nullable (untrusted)
 - server_received_at
-- exif_gps_stripped — boolean (DEC-29)
+- capture_latitude, capture_longitude, capture_location_accuracy_m, nullable — where the phone provides it at capture. Not readable through the table by any role (column-level grants); read only through `evidence_capture_location()` by holders of odometer.exception.review for the branch, never the uploader, each view logged as `location_viewed` (DEC-29, Approved; confirmed 2026-11-24). Never copied into audit_logs.
+- captured_offline — boolean; true when the item was captured offline and uploaded later (DEC-06, Approved)
 - uploaded_by
-- device_id, nullable → company_devices (DEC-35)
+- device_id, nullable → company_devices (DEC-35, Approved); a device that is not the driver's issued phone is flagged, not refused
 - purpose — odometer, inspection, damage, incident, vehicle_document, licence, service_record
-- retention_class (DEC-27)
+- retention_class (DEC-27, Approved: 5 years)
 - legal_hold — boolean
 - created_at
 
-Rows are created only by the server registration step after verifying the object, type, size and hash.
+Rows are created only by the server registration step after verifying the object, type, size and hash. Odometer evidence must have `capture_source = 'in_app_camera'` (DEC-04, Approved: gallery and file uploads refused); originals are app-captured JPEGs of about 1600 px on the long edge (DEC-07, Approved).
 
 ### evidence_access_log
 Append-only.
@@ -442,7 +532,7 @@ Append-only.
 - company_id
 - evidence_file_id
 - accessed_by
-- access_type — signed_url_issued, download
+- access_type — signed_url_issued, download, location_viewed
 - purpose / related_entity_type / related_entity_id
 - occurred_at
 
@@ -467,7 +557,7 @@ Effective-dated, configurable thresholds (DEC-12 to DEC-18).
 
 Exclusion: no overlapping effective ranges per (company_id, vehicle_category).
 
-Seeded company-default values (approved as configurable defaults, 2026-11-17): `ocr_driver_tolerance_km = 0` (DEC-14), `unaccounted_tolerance_km = 5` (DEC-16), `pre_shift_late_minutes = 30`, `post_shift_late_minutes = 60` (DEC-17), `stale_reading_days = 7` (DEC-18); readings in whole km (DEC-12). `ocr_min_confidence` (DEC-13) and `max_km_per_allocation` (DEC-15) are nullable and have no default: while null, no reading can be auto-accepted, and the implausible-distance check reports `not_configured` rather than passing.
+Seeded company-default values (approved as configurable defaults, 2026-11-17): `ocr_driver_tolerance_km = 0` (DEC-14), `unaccounted_tolerance_km = 5` (DEC-16), `pre_shift_late_minutes = 30` after the allocation's planned start, `post_shift_late_minutes = 60` after its planned end (DEC-17, amended 2026-11-24; until this table is built the values come from `allocation_settings()`), `stale_reading_days = 7` (DEC-18); readings in whole km (DEC-12). `ocr_min_confidence` (DEC-13) and `max_km_per_allocation` (DEC-15) are nullable and have no default: while null, no reading can be auto-accepted, and the implausible-distance check reports `not_configured` rather than passing.
 
 ### odometer_segments
 Continuous lifetime kilometres across replacements and rollovers.
@@ -531,7 +621,7 @@ A candidate reading and its acceptance state. Accepted rows are immutable.
 - allocation_id
 - inspection_id
 - inspection_stage — (renamed from `reading_stage`)
-- odometer_evidence_id, nullable only for `no_photo_exception` (DEC-03)
+- odometer_evidence_id, nullable only for `no_photo_exception` (DEC-03, Approved)
 - segment_id → odometer_segments
 - ocr_result_id, nullable
 - ocr_reading_km, nullable
@@ -544,6 +634,8 @@ A candidate reading and its acceptance state. Accepted rows are immutable.
 - validation_settings_id → odometer_validation_settings
 - supersedes_reading_id, nullable → odometer_readings
 - exception_summary
+- review_kind, nullable — `quick_check`, `full` (DEC-44); how a reviewer accepted it
+- reviewed_by, nullable — never the submitter, the inspection's completer or the allocation's driver (DEC-24, database check)
 - client_submission_id — unique
 - submitted_at
 - accepted_at, nullable
@@ -568,7 +660,7 @@ Append-only lifecycle log.
 - id
 - company_id
 - odometer_reading_id
-- event_type — submitted, ocr_completed, validated, exception_created, reviewed, accepted, rejected, correction_requested, corrected, superseded
+- event_type — submitted, ocr_completed, validated, exception_created, quick_checked, sent_to_full_review, reviewed, accepted, rejected, correction_requested, corrected, superseded
 - previous_value, new_value (jsonb)
 - reason
 - actor_id
@@ -666,7 +758,7 @@ Constraints:
 - `CHECK (calculation_status <> 'confirmed' OR (start_reading_id IS NOT NULL AND end_reading_id IS NOT NULL))`.
 - Partial unique: `UNIQUE (allocation_id) WHERE is_current`.
 
-Recalculation after an authorised correction inserts a new row and marks the previous row superseded. Handover segments (DEC-02) are each one allocation, so they are not double counted.
+Recalculation after an authorised correction inserts a new row and marks the previous row superseded. Handover segments (DEC-02, later) would each be one allocation, so they are not double counted.
 
 ## 10. Service interval and maintenance entities
 
@@ -731,7 +823,7 @@ Constraints:
 - `CHECK (verification_status <> 'verified' OR (verified_by IS NOT NULL AND verified_at IS NOT NULL))`.
 - Verified rows are immutable except through an audited reversal.
 
-Only a verified service record sets the baseline. A booking, quotation or unverified record never does.
+Only a verified service record sets the baseline. A booking, quotation or unverified record never does. Historical baselines are verified by any holder of `service.record.verify` (maintenance or fleet administrator), never the importer (DEC-20, Approved as amended).
 
 ### vehicle_service_status [MVP] (view, AD-04)
 Exposes per vehicle:
@@ -952,7 +1044,7 @@ The authoritative record of every controlled decision.
 
 Constraints:
 - `CHECK (decided_by IS NULL OR decided_by <> requested_by)` (DEC-24, Approved).
-- Additional segregation rules (e.g. not the allocation's driver) enforced in the approval service and by trigger.
+- Additional segregation rules (e.g. not the allocation's driver, including for `licence_override`) enforced in the approval service and by trigger.
 
 ## 18. Background jobs [MVP]
 
@@ -1003,27 +1095,36 @@ Canonical values, used by `CHECK` constraints and referenced by the PRD and Tech
 | Domain | Values |
 |---|---|
 | vehicle.administrative_status | available, in_maintenance, out_of_service, retired |
+| shift_template.status | active, archived |
+| shift.status | scheduled, cancelled |
 | allocation.status | planned, pre_inspection_pending, in_use, post_inspection_pending, closed, closed_with_exceptions, cancelled, no_show |
+| allocation.licence_class_check | matched, override_approved, not_configured |
 | inspection.status | draft, submitted, void |
 | inspection_stage | pre_shift, post_shift |
 | evidence.capture_source | in_app_camera, gallery, file_upload, import |
 | reading.reading_status | submitted, awaiting_review, accepted, rejected, superseded |
 | reading.review_status | not_required, pending, approved, rejected |
 | reading.acceptance_method | auto_rule, reviewer, no_photo_exception |
+| reading.review_kind | quick_check, full |
+| inspection.completed_by_role | driver, supervisor_on_behalf, supervisor_replacement |
 | mileage.calculation_status | confirmed, provisional, incomplete, invalid |
 | exception.status | open, in_review, resolved, dismissed |
 | service.km_status / time_status / effective_status | baseline_required, normal, approaching, due, overdue |
 | service.data_quality_status | ok, disputed, provisional, stale |
 | service_record.verification_status | recorded, verified, rejected |
 | damage_item.status | reported, verified, repaired, disputed |
+| damage_item.zone | front_bumper, bonnet, windscreen, roof, rear_bumper, rear_boot_load_area, left_front, left_rear, right_front, right_rear, wheels_tyres, interior, other |
+| damage_item.severity | minor, moderate, major |
+| damage_item.source | inspection, onboarding |
 | approval.status | pending, approved, rejected, cancelled |
 | job.status | queued, running, succeeded, failed, dead |
 
 ## 21. Important constraints and validation rules (summary)
 
 ### Allocations
-- No overlapping active allocations per vehicle (exclusion constraint); per driver if DEC-01 requires.
+- No overlapping active allocations per vehicle and per driver (exclusion constraints; DEC-01, Approved).
 - Vehicle, driver, shift and allocation in the same company and branch.
+- Licence eligibility checked for the planned period (DEC-22, Approved); class-mismatch overrides approved by someone other than the requester and the driver.
 - Lifecycle transitions validated; history in `allocation_events`.
 - Closure rules enforced.
 
@@ -1068,7 +1169,7 @@ Single-column (as needed): company_id, branch_id, vehicle_id, driver_id, shift_i
 Composite (validate with query plans):
 - `vehicle_allocations (vehicle_id, planned_start_at DESC)`
 - `vehicle_allocations (branch_id, status, planned_start_at)`
-- GiST `vehicle_allocations (vehicle_id, active_period)` (from the exclusion constraint)
+- GiST `vehicle_allocations (vehicle_id, active_period)` and `(driver_id, active_period)` (from the exclusion constraints)
 - `odometer_readings (vehicle_id, reading_status, accepted_at DESC)`
 - `odometer_readings (allocation_id, inspection_stage)`
 - `odometer_exceptions (branch_id, status, created_at)`
@@ -1102,7 +1203,7 @@ Test cross-branch and cross-company access, self-approval and sensitive-field ac
 
 Retention rules are required for: inspection photographs, odometer evidence, incident evidence, damage evidence, driver records, licence evidence, vehicle documents, audit records, evidence access logs, and financial/maintenance records.
 
-Do not invent retention periods; they must be confirmed against company policy and legal requirements (DEC-27). `evidence_files.retention_class` and `legal_hold` support the approved policy.
+Approved retention (DEC-27, by the user 2026-11-18): photos, evidence and audit records 5 years, then controlled audited deletion; legal hold overrides; the Information Officer confirms before go-live. Other record types follow the same period unless a different one is approved. `evidence_files.retention_class` and `legal_hold` support the policy.
 
 Where deletion is legally or operationally necessary, use a controlled, approved, audited process that preserves required audit history.
 
@@ -1133,19 +1234,20 @@ The design is acceptable when:
 
 | Item | Status | Reference |
 |---|---|---|
-| Separate handover segment entity | Reserved via `allocation_type = handover_segment` | DEC-02 |
-| Driver one vehicle at a time (driver exclusion constraint) | Pending | DEC-01 |
-| Evidence nullable for no-photo readings | Pending | DEC-03 |
-| Multiple photos per checklist item | Supported via `inspection_photos.template_item_id`; rules pending | DEC-21 |
+| Separate handover segment entity | Not in MVP; reserved via `allocation_type = handover_segment` | DEC-02 (Approved) |
+| Driver one vehicle at a time (driver exclusion constraint) | Approved: required | DEC-01 |
+| Licence eligibility and class coverage | Approved; coverage fixed by regulation 99 of the National Road Traffic Regulations, 2000; required code recorded per vehicle | DEC-22 |
+| Evidence nullable for no-photo readings | Approved | DEC-03 |
+| Multiple photos per checklist item | Supported via `inspection_photos.template_item_id`; starter checklist approved, company lists to follow | DEC-21 |
 | OCR provider metadata to retain | Pending | DEC-26 |
 | `drivers.profile_id` required | Approved | DEC-08 |
-| Company device register | Proposed | DEC-35 |
+| Company device register | Approved: record, do not block | DEC-35 |
 | Service config precedence | Approved | DEC-19 |
 | `vehicle_service_status` view vs snapshot | Proposed view | AD-04 |
 | Branch scope source | Approved: `user_roles` only | AD-05 |
-| Retention classes | Pending | DEC-27 |
+| Retention classes | Approved: 5 years | DEC-27 |
 | Fuel import source and format | Deferred | DEC-33 |
 
 ---
 
-**Important implementation rule:** This specification (v1.5, approved 2026-11-17) defines the intended logical database design. Do not create production tables or migrations from it until the pre-development gate in PRD §10 is passed and the actual application repository and database have been inspected.
+**Important implementation rule:** This specification (v1.15, approved 2026-11-25) defines the intended logical database design. Do not create production tables or migrations from it until the pre-development gate in PRD §10 is passed and the actual application repository and database have been inspected.
